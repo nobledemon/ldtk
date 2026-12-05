@@ -38,6 +38,7 @@ class LayerInstance {
 		inline function get_pxParallaxY() return M.round( pxTotalOffsetY + camera.getParallaxOffsetY(this) );
 
 	public var seed : Int;
+	public var generateOptions : Null<Dynamic>; // the options chosen for regenerating the layer: { name: value }
 	public var optionalRules : Map<Int,Bool> = new Map();
 
 	// Layer content
@@ -301,6 +302,8 @@ class LayerInstance {
 				arr;
 			}
 
+		if( generateOptions!=null )
+			(cast json).generateOptions = generateOptions;
 		return json;
 	}
 
@@ -361,6 +364,7 @@ class LayerInstance {
 
 		var li = new data.inst.LayerInstance( p, JsonTools.readInt(json.levelId), JsonTools.readInt(json.layerDefUid), json.iid );
 		li.seed = JsonTools.readInt(json.seed, Std.random(9999999));
+		li.generateOptions = (cast json).generateOptions;
 		li.pxOffsetX = JsonTools.readInt(json.pxOffsetX, 0);
 		li.pxOffsetY = JsonTools.readInt(json.pxOffsetY, 0);
 		li.visible = JsonTools.readBool(json.visible, true);

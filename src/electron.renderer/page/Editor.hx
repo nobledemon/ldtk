@@ -1841,6 +1841,142 @@ class Editor extends Page {
 			App.ME.loadPage( ()->new Home(), true );
 	}
 
+	/**
+		Run the project's generate command (the project file's "generateCommand") with a request
+		about a tile layer, and return its answer, or null after showing why it failed. The
+		command runs in the project's folder; the request is JSON on its standard input and its
+		answer JSON on its standard output. Nothing is written to disk, and the editor waits for
+		the command.
+
+		Sent:  { request, level, layer, seed, options, width, height, gridSize, tileset,
+		         tilesetColumns, tiles: [[cell, tileId], ...] }   (cell = cx + cy*width)
+		       The layer as it is in the editor, unsaved edits included. `options` are the values
+		       chosen for it, { name: value }, or null.
+		request "options" expects { options: [{ name, label, value, min, max, integer }, ...] }:
+		       what the command lets the user choose for this layer, with default values; or
+		       { options: null } when it has no rules for the layer's tileset.
+		request "tiles" expects { tiles: [[cell, tileId], ...] }: the layer's new tiles. The same
+		       seed, options and tiles should give the same answer.
+	**/
+	function askGenerateCommand(li:data.inst.LayerInstance, request:String) : Null<Dynamic> {
+		if( !App.ME.settings.isProjectTrusted(project.iid) ) {
+			N.error("This project is not trusted to run commands");
+			return null;
+		}
+
+		var td = li.getTilesetDef();
+		var tiles = [];
+		for( coordId in li.gridTiles.keys() ) {
+			var stack = li.gridTiles.get(coordId);
+			if( stack.length>0 )
+				tiles.push([ coordId, stack[stack.length-1].tileId ]);
+		}
+		var result = js.node.ChildProcess.spawnSync(project.generateCommand, {
+			shell: true,
+			cwd: project.getProjectDir(),
+			encoding: "utf8",
+			timeout: 30000,
+			maxBuffer: 256*1024*1024,
+			input: haxe.Json.stringify({
+				request: request,
+				level: li.level.identifier, layer: li.def.identifier,
+				seed: li.seed, options: li.generateOptions,
+				width: li.cWid, height: li.cHei, gridSize: li.def.gridSize,
+				tileset: td==null ? null : td.relPath, tilesetColumns: td==null ? 0 : td.cWid,
+				tiles: tiles,
+			}),
+		});
+
+		var answer : Dynamic = null;
+		if( result.error==null && result.status==0 )
+			try answer = haxe.Json.parse( Std.string(result.stdout) ) catch(_) {}
+		if( answer==null ) {
+			var why = result.error!=null ? Std.string(result.error) : StringTools.htmlEscape( Std.string(result.stderr) );
+			new ui.modal.dialog.Message( L.untranslated('Regenerating ${li.def.identifier} failed.\n$why') );
+		}
+		return answer;
+	}
+
+	/**
+		Regenerate a tile layer: its generate command's tiles replace the layer's, as one undo
+		step. `reroll` gives the layer a new seed first, and `options` new option values; a
+		command that fails changes nothing.
+	**/
+	public function regenerateLayer(li:data.inst.LayerInstance, reroll=false, ?options:Dynamic) {
+		var oldSeed = li.seed;
+		var oldOptions = li.generateOptions;
+		if( reroll )
+			li.seed = Std.random(9999999);
+		if( options!=null )
+			li.generateOptions = options;
+
+		var answer : { tiles:Array<Array<Int>> } = askGenerateCommand(li, "tiles");
+		if( answer==null || answer.tiles==null ) {
+			li.seed = oldSeed;
+			li.generateOptions = oldOptions;
+			return;
+		}
+
+		for( coordId in [ for(k in li.gridTiles.keys()) k ] )
+			li.removeAllGridTiles( li.getCx(coordId), li.getCy(coordId), false );
+		for( t in answer.tiles )
+			li.addGridTile( li.getCx(t[0]), li.getCy(t[0]), t[1], 0, false, false );
+		levelRender.invalidateLayer(li);
+		curLevelTimeline.saveLayerState(li);
+		ge.emit( LayerInstanceChangedGlobally(li) );
+		N.success((reroll ? 'Rerolled ' : 'Regenerated ') + li.def.identifier, '${answer.tiles.length} tiles');
+	}
+
+	/**
+		The tile tool's Regenerate button. A layer whose tileset has no rules is left alone.
+		Otherwise: a popup with the options the rules offer, holding the values chosen for this
+		layer, then Regenerate or Reroll with them. Rules that offer no option regenerate at once.
+	**/
+	public function openRegenerateOptions(li:data.inst.LayerInstance, jTarget:js.jquery.JQuery) {
+		var answer : { options:Array<{ name:String, label:String, value:Float, min:Float, max:Float, integer:Bool }> } = askGenerateCommand(li, "options");
+		if( answer==null )
+			return;
+		if( answer.options==null ) {
+			var td = li.getTilesetDef();
+			N.error('${td==null ? "No tileset" : td.identifier}: no rules to regenerate ${li.def.identifier} with');
+			return;
+		}
+		if( answer.options.length==0 ) {
+			regenerateLayer(li);
+			return;
+		}
+
+		var dialog = new ui.modal.Dialog(jTarget);
+		dialog.addTitle( L.untranslated("Regenerate " + li.def.identifier), true );
+		var jForm = new J('<dl class="form"/>');
+		jForm.appendTo(dialog.jContent);
+		var inputs = new Map<String, js.jquery.JQuery>();
+		for( o in answer.options ) {
+			var chosen : Null<Float> = li.generateOptions==null ? null : Reflect.field(li.generateOptions, o.name);
+			var jInput = new J('<input type="number"/>');
+			jInput.attr("min", Std.string(o.min)).attr("max", Std.string(o.max)).attr("step", o.integer ? "1" : "any");
+			jInput.val( Std.string(chosen==null ? o.value : chosen) );
+			jForm.append( new J('<dt/>').append( new J('<label/>').text(o.label) ) );
+			jForm.append( new J('<dd/>').append(jInput) );
+			inputs.set(o.name, jInput);
+		}
+
+		function chosenOptions() : Dynamic {
+			var values : Dynamic = {};
+			for( o in answer.options ) {
+				var v = Std.parseFloat( inputs.get(o.name).val() );
+				if( Math.isNaN(v) )
+					v = o.value;
+				v = M.fclamp(v, o.min, o.max);
+				Reflect.setField(values, o.name, o.integer ? Math.round(v) : v);
+			}
+			return values;
+		}
+		dialog.addButton( L.untranslated("Regenerate"), "confirm", ()->regenerateLayer(li, false, chosenOptions()) );
+		dialog.addButton( L.untranslated("Reroll"), ()->regenerateLayer(li, true, chosenOptions()) );
+		dialog.addClose();
+	}
+
 	public function onSave(saveAs=false, ?bypasses:Map<String,Bool>, ?onComplete:Void->Void) {
 		if( isLocked() )
 			return;

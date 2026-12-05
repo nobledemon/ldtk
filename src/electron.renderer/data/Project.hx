@@ -47,6 +47,7 @@ class Project {
 	public var identifierStyle : ldtk.Json.IdentifierStyle = Capitalize;
 	public var tutorialDesc : Null<String>;
 	public var customCommands : Array<ldtk.Json.CustomCommand> = [];
+	public var generateCommand : Null<String>; // what the tile tool's Regenerate button runs (Editor.askGenerateCommand)
 
 	var quickLevelAccessUid : Map<Int, Level> = new Map();
 	var quickLevelAccessIid : Map<String, Level> = new Map();
@@ -307,6 +308,7 @@ class Project {
 		p.backupRelPath = json.backupRelPath;
 		p.pngFilePattern = json.pngFilePattern;
 		p.tutorialDesc = JsonTools.unescapeString(json.tutorialDesc);
+		p.generateCommand = (cast json).generateCommand;
 		p.customCommands = JsonTools.readArray(json.customCommands, []).map( (cmdJson:ldtk.Json.CustomCommand)->{
 			return {
 				command: JsonTools.unescapeString(cmdJson.command),
@@ -696,6 +698,8 @@ class Project {
 			// },
 		}
 
+		if( generateCommand!=null )
+			(cast json).generateCommand = generateCommand;
 		return json;
 	}
 

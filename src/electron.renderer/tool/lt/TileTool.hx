@@ -390,6 +390,19 @@ class TileTool extends tool.LayerTool<data.DataTypes.TilesetSelection> {
 			else
 				_apply(false);
 		});
+
+		// Regenerate the layer by its tileset's rules (a project with a generate command)
+		if( project.generateCommand!=null ) {
+			var jRegenerate = new J('<button class="gray">Regenerate</button>');
+			jRegenerate.attr("title", "Redraw this layer by its tileset's rules, if it has any. Shift+click: reroll it at once.");
+			jRegenerate.appendTo(jOptions);
+			jRegenerate.click( (ev:js.jquery.Event)->{
+				if( ev.shiftKey )
+					editor.regenerateLayer(curLayerInstance, true);
+				else
+					editor.openRegenerateOptions(curLayerInstance, jRegenerate);
+			});
+		}
 	}
 
 	public function saveSelection() {
